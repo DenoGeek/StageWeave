@@ -209,7 +209,7 @@ fn engine_card(app: &mut StageWeaveApp, ui: &mut Ui) -> bool {
                     ui.add_space(2.0);
                     ui.label(
                         RichText::new(
-                            "Demucs and UVR models run in a private Python environment. \
+                            "Demucs, UVR and MVSep models run in a private Python environment. \
                              It's a one-time download of about 2 GB; models download the first time you use them.",
                         )
                         .size(11.5)

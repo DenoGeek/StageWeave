@@ -322,6 +322,10 @@ fn credits(ui: &mut Ui) {
         "Ultimate Vocal Remover models — Anjok07 & aufr33",
         "https://github.com/Anjok07/ultimatevocalremovergui",
     );
+    ui.hyperlink_to(
+        "BS-RoFormer Mega 53 — MVSep / ZFTurbo",
+        "https://github.com/ZFTurbo/Music-Source-Separation-Training",
+    );
     ui.hyperlink_to("python-audio-separator (MIT)", "https://github.com/nomadkaraoke/python-audio-separator");
 }
 

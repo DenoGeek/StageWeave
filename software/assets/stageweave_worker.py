@@ -8,12 +8,12 @@ to stderr.
     python stageweave_worker.py status   --models-dir DIR [--remote] MODEL...
     python stageweave_worker.py download --models-dir DIR MODEL
     python stageweave_worker.py delete   --models-dir DIR MODEL
-    python stageweave_worker.py separate --engine demucs|uvr --model ID \
+    python stageweave_worker.py separate --engine demucs|uvr|mvsep --model ID \
         --input FILE --out DIR [--device auto|cpu|cuda|mps] [--models-dir DIR]
     python stageweave_worker.py emissions --model align:ID --input VOCALS.wav --out FILE
 
 MODEL is written as `engine:id`, e.g. `demucs:htdemucs_6s`,
-`uvr:UVR_MDXNET_KARA_2.onnx` or `align:wav2vec2-base-960h-int8`.
+`uvr:UVR_MDXNET_KARA_2.onnx`, `mvsep:mega53_6s` or `align:wav2vec2-base-960h-int8`.
 
 Messages:
     {"t": "stage", "text": "..."}
@@ -32,6 +32,9 @@ Engines:
             Hugging Face hub (`adefossez/HTDemucs*`).
     uvr:    Ultimate Vocal Remover models (https://github.com/Anjok07/ultimatevocalremovergui)
             run headless through python-audio-separator (MIT).
+    mvsep:  BS-RoFormer Mega 53 by MVSep / ZFTurbo
+            (https://github.com/ZFTurbo/Music-Source-Separation-Training), run
+            with the RoFormer code that ships in python-audio-separator.
     align:  CTC acoustic models for lyrics alignment, run with ONNX Runtime on
             the CPU. `emissions` only computes per-frame character
             log-probabilities; the app does the alignment itself.
@@ -143,7 +146,7 @@ def version_of(pkg):
 
 def parse_model(key):
     engine, _, model_id = key.partition(":")
-    if engine not in ("demucs", "uvr", "align") or not model_id:
+    if engine not in ("demucs", "uvr", "mvsep", "align") or not model_id:
         raise SystemExit(f"bad model key {key!r}, expected engine:id")
     return engine, model_id
 
@@ -440,6 +443,116 @@ def uvr_delete(models_dir, model_id):
                 p.unlink()
 
 
+# --------------------------------------------------------------------------- mvsep models
+
+# Pinned: the release file, its size and SHA-256. The checkpoint has one mask
+# estimator per instrument (53 of them); we keep the few we use, which gives the
+# same audio for those with a file (and memory use) several times smaller.
+MVSEP_MODELS = {
+    "mega53_6s": {
+        "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.21/"
+        "mvsep_mega_model_bs_roformer_53_stems_v1.ckpt",
+        "size": 1368919887,
+        "sha256": "c62820893bbf86d4e734f966bd142d9157cfc8bb8e79e9d8f9ea553f3ff3519f",
+        # Our stem -> index in the model's instrument list. Its other outputs
+        # overlap these ("keys" repeats the piano, "strings" the guitar), so
+        # they can't be mixed together; what's left of the song goes to "other".
+        "stems": {"vocals": 49, "drums": 15, "bass": 4, "guitar": 20, "piano": 33},
+        "sample_rate": 44100,
+        # 10 s like in training, in whole STFT hops (the model drops a partial one).
+        "chunk": 861 * 512,
+        "arch": {
+            "dim": 256,
+            "depth": 12,
+            "stereo": True,
+            "time_transformer_depth": 1,
+            "freq_transformer_depth": 1,
+            "mask_estimator_depth": 2,
+            "mlp_expansion_factor": 2,
+        },
+    },
+}
+
+
+def mvsep_spec(model_id):
+    spec = MVSEP_MODELS.get(model_id)
+    if spec is None:
+        raise SystemExit(f"unknown MVSep model {model_id!r}")
+    return spec
+
+
+def mvsep_paths(models_dir, model_id):
+    """(weights we run, full download). The download is removed once trimmed."""
+    root = Path(models_dir).parent / "mvsep"
+    return root / f"{model_id}.safetensors", root / f"{model_id}.full.ckpt"
+
+
+def mvsep_status(models_dir, model_id):
+    spec = mvsep_spec(model_id)
+    weights, full = mvsep_paths(models_dir, model_id)
+    if weights.is_file():
+        size = weights.stat().st_size
+        return True, size, size
+    partial = [p for p in (full, full.with_name(full.name + ".part")) if p.is_file()]
+    return False, sum(p.stat().st_size for p in partial), spec["size"]
+
+
+def mvsep_trim(spec, full, weights):
+    """Write only the shared layers and the mask estimators we use."""
+    import torch
+    from safetensors.torch import save_file
+
+    state = torch.load(full, map_location="cpu", weights_only=True, mmap=True)
+    for key in ("state", "state_dict", "model_state_dict"):
+        state = state.get(key, state)
+    slots = {index: slot for slot, index in enumerate(spec["stems"].values())}
+    kept = {}
+    for name, tensor in state.items():
+        if name.startswith("mask_estimators."):
+            _, index, rest = name.split(".", 2)
+            if int(index) not in slots:
+                continue
+            name = f"mask_estimators.{slots[int(index)]}.{rest}"
+        kept[name] = tensor.clone().contiguous()
+    tmp = weights.with_name(weights.name + ".tmp")
+    save_file(kept, tmp)
+    os.replace(tmp, weights)
+
+
+def mvsep_download(models_dir, model_id):
+    import requests
+
+    spec = mvsep_spec(model_id)
+    weights, full = mvsep_paths(models_dir, model_id)
+    if weights.is_file():
+        return
+    weights.parent.mkdir(parents=True, exist_ok=True)
+    stage("Downloading Mega 53")
+    reporter = DownloadReporter(total=spec["size"])
+    for attempt in range(5):  # a dropped connection resumes from the .part file
+        try:
+            download_atomic(spec["url"], full, reporter, "Mega 53")
+            break
+        except requests.RequestException:
+            if attempt == 4:
+                raise
+            time.sleep(2)
+    stage("Verifying Mega 53")
+    if full.stat().st_size != spec["size"] or sha256_of(full) != spec["sha256"]:
+        full.unlink()  # don't keep a bad file: the next download starts clean
+        raise RuntimeError("Integrity check failed for Mega 53. Download it again.")
+    stage("Preparing Mega 53")
+    mvsep_trim(spec, full, weights)
+    full.unlink()
+
+
+def mvsep_delete(models_dir, model_id):
+    mvsep_spec(model_id)
+    weights, full = mvsep_paths(models_dir, model_id)
+    for p in (weights, weights.with_name(weights.name + ".tmp"), full, full.with_name(full.name + ".part")):
+        p.unlink(missing_ok=True)
+
+
 # --------------------------------------------------------------------------- alignment models
 
 # Pinned: repo, exact revision, and the SHA-256 of every weight file (from the
@@ -642,6 +755,8 @@ def cmd_status(args):
                 downloaded, on_disk, total = demucs_status(model_id, args.remote)
             elif engine == "align":
                 downloaded, on_disk, total = align_status(model_id)
+            elif engine == "mvsep":
+                downloaded, on_disk, total = mvsep_status(args.models_dir, model_id)
             else:
                 downloaded, on_disk, total = uvr_status(args.models_dir, model_id, args.remote)
             emit(t="model", key=key, downloaded=downloaded, on_disk=on_disk, total=total)
@@ -657,6 +772,8 @@ def cmd_download(args):
         demucs_download(model_id)
     elif engine == "align":
         align_download(model_id)
+    elif engine == "mvsep":
+        mvsep_download(args.models_dir, model_id)
     else:
         uvr_download(args.models_dir, model_id)
     emit(t="done")
@@ -668,6 +785,8 @@ def cmd_delete(args):
         demucs_delete(model_id)
     elif engine == "align":
         align_delete(model_id)
+    elif engine == "mvsep":
+        mvsep_delete(args.models_dir, model_id)
     else:
         uvr_delete(args.models_dir, model_id)
     emit(t="done")
@@ -750,6 +869,80 @@ def separate_uvr(args, out):
     shutil.rmtree(raw, ignore_errors=True)
 
 
+def load_audio(path, sample_rate):
+    """Stereo float audio, read the way Demucs reads it so that stems from
+    either engine line up with the song in the same way."""
+    import torch
+    from demucs.audio import AudioFile, convert_audio
+
+    try:
+        import sphn
+
+        data, sr = sphn.read(str(path))
+        return convert_audio(torch.from_numpy(data), int(sr), sample_rate, 2)
+    except Exception:
+        traceback.print_exc()
+        return AudioFile(Path(path)).read(streams=0, samplerate=sample_rate, channels=2)
+
+
+def separate_mvsep(args, out):
+    import torch
+    from audio_separator.separator.uvr_lib_v5.roformer.bs_roformer import BSRoformer
+    from demucs.audio import save_audio
+    from safetensors.torch import load_file
+
+    spec = mvsep_spec(args.model)
+    weights, _ = mvsep_paths(args.models_dir or str(out.parent / "models"), args.model)
+    if not weights.is_file():
+        raise RuntimeError("Mega 53 isn't downloaded. Download it in Window → Models.")
+    device = pick_device(args.device)
+    stage(f"Loading Mega 53 on {device.upper()}")
+    names = list(spec["stems"])
+    model = BSRoformer(num_stems=len(names), **spec["arch"])
+    model.load_state_dict(load_file(weights))
+    model = model.float().eval().to(device)
+
+    rate, chunk = spec["sample_rate"], spec["chunk"]
+    mix = load_audio(args.input, rate)
+    length = mix.shape[-1]
+    padded = torch.nn.functional.pad(mix, (0, max(0, chunk - length)))
+    total = padded.shape[-1]
+
+    # Half-overlapping windows, cross-faded and divided by the summed weights.
+    # The fade never reaches 0, so the first and last samples stay defined.
+    stage("Separating")
+    progress = Progress(0.0, 0.97)
+    starts = list(range(0, total - chunk + 1, chunk // 2))
+    if starts[-1] + chunk < total:
+        starts.append(total - chunk)
+    fade = torch.hann_window(chunk).clamp_min(1e-2)
+    acc = torch.zeros(len(names), 2, total)
+    norm = torch.zeros(total)
+    with torch.inference_mode():
+        for i, s in enumerate(starts):
+            window = padded[None, :, s : s + chunk].to(device)
+            acc[..., s : s + chunk] += model(window)[0].float().cpu() * fade
+            norm[s : s + chunk] += fade
+            progress((i + 1) / len(starts))
+    acc /= norm
+
+    # Clamp rather than rescale: all stems keep their level, and "other" is
+    # whatever they leave out, so together they still add up to the song.
+    stage("Writing stems")
+    other = mix.clone()
+    for name, wav in zip(names, acc):
+        wav = wav[:, :length].clamp(-1.0, 1.0)
+        other -= wav
+        write_stem(save_audio, wav, out, name, rate)
+    write_stem(save_audio, other, out, "other", rate)
+
+
+def write_stem(save_audio, wav, out, kind, rate):
+    path = out / f"{kind}.wav"
+    save_audio(wav, path, samplerate=rate, clip="clamp")
+    emit(t="stem", kind=kind, path=str(path.resolve()))
+
+
 def cmd_separate(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -757,6 +950,8 @@ def cmd_separate(args):
         separate_demucs(args, out)
     elif args.engine == "uvr":
         separate_uvr(args, out)
+    elif args.engine == "mvsep":
+        separate_mvsep(args, out)
     else:
         raise SystemExit(f"unknown engine {args.engine}")
     emit(t="progress", v=1.0)
@@ -779,7 +974,7 @@ def main():
         p.add_argument("model")
 
     sep = sub.add_parser("separate")
-    sep.add_argument("--engine", required=True, choices=["demucs", "uvr"])
+    sep.add_argument("--engine", required=True, choices=["demucs", "uvr", "mvsep"])
     sep.add_argument("--model", required=True)
     sep.add_argument("--input", required=True)
     sep.add_argument("--out", required=True)

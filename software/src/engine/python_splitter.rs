@@ -1,4 +1,4 @@
-//! Runs Demucs / UVR models in the Python worker process.
+//! Runs Demucs / UVR / MVSep models in the Python worker process.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -46,6 +46,14 @@ pub fn curated_models() -> Vec<SplitModel> {
         m(Engine::Demucs, "htdemucs", "4 Stems", "Vocals · Drums · Bass · Other", "Fast", vec![Vocals, Drums, Bass, Other]),
         m(Engine::Demucs, "htdemucs_ft", "4 Stems HQ", "Fine-tuned, about 4× slower", "Best", vec![Vocals, Drums, Bass, Other]),
         m(Engine::Demucs, "htdemucs_6s", "6 Stems", "Adds Guitar and Piano", "Fast", vec![Vocals, Drums, Bass, Guitar, Piano, Other]),
+        m(
+            Engine::Mvsep,
+            "mega53_6s",
+            "6 Stems HQ",
+            "Mega 53 · cleaner Guitar and Piano",
+            "Best",
+            vec![Vocals, Drums, Bass, Guitar, Piano, Other],
+        ),
         m(
             Engine::Uvr,
             "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
@@ -142,6 +150,7 @@ impl PythonSplitter {
         let engine = match model.engine {
             Engine::Demucs => "demucs",
             Engine::Uvr => "uvr",
+            Engine::Mvsep => "mvsep",
             Engine::Mock => return Err("Preview models can't run on the real engine".into()),
         };
         // Start from a clean folder so partial results never look cached.
@@ -189,5 +198,35 @@ impl PythonSplitter {
             return Err(e.message);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_knows_every_mvsep_model_and_its_stems() {
+        let worker = super::super::python_env::WORKER_SOURCE;
+        let models: Vec<SplitModel> = curated_models().into_iter().filter(|m| m.engine == Engine::Mvsep).collect();
+        assert!(!models.is_empty());
+        for m in models {
+            assert_eq!(m.key(), format!("mvsep:{}", m.id));
+            let spec = worker.split_once(&format!("\"{}\": {{", m.id)).expect("listed in MVSEP_MODELS").1;
+            let stems = spec.split_once("\"stems\": {").unwrap().1.split_once('}').unwrap().0;
+            // The worker always adds "other" itself.
+            for k in m.stems.iter().filter(|k| **k != StemKind::Other) {
+                assert!(stems.contains(&format!("\"{}\":", k.label().to_lowercase())), "{k:?} missing in the worker");
+            }
+        }
+    }
+
+    #[test]
+    fn model_keys_are_unique() {
+        let mut keys: Vec<String> = curated_models().iter().map(|m| m.key()).collect();
+        let n = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), n);
     }
 }

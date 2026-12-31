@@ -86,6 +86,8 @@ pub trait AudioDecoder: Send + Sync {
 pub enum Engine {
     Demucs,
     Uvr,
+    /// BS-RoFormer models released by MVSep / ZFTurbo.
+    Mvsep,
     Mock,
 }
 
@@ -94,6 +96,7 @@ impl Engine {
         match self {
             Self::Demucs => "Demucs",
             Self::Uvr => "UVR",
+            Self::Mvsep => "MVSep",
             Self::Mock => "Preview",
         }
     }
@@ -116,6 +119,7 @@ impl SplitModel {
         let engine = match self.engine {
             Engine::Demucs => "demucs",
             Engine::Uvr => "uvr",
+            Engine::Mvsep => "mvsep",
             Engine::Mock => "mock",
         };
         format!("{engine}:{}", self.id)

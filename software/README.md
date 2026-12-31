@@ -9,7 +9,7 @@ A desktop app for worship teams and live music. Split any song into stems, mix t
 - **Setlists.** Make one project per service or event. Drop songs in, set the key, BPM and notes, and switch songs with PageUp / PageDown.
 - **Search everything.** Press **⌘K** (Ctrl+K) to find any project or song across every setlist, by title, artist, key, notes or a line of the lyrics. You can also filter projects on Home or songs within a setlist.
 - **Reuse songs.** **Add from Library…** brings a song from another setlist into this one, already split, with its lyrics, timing, cues and mix. Files are hard-linked where possible, so a song used in many setlists only takes up disk space once.
-- **Stem splitting.** Separate vocals, drums, bass and other with Demucs, or karaoke and instrumental with UVR models. It all runs on your machine, and the engine installs itself the first time you split a song.
+- **Stem splitting.** Separate vocals, drums, bass and other with Demucs, guitar and piano too with Mega 53 (6 Stems HQ), or karaoke and instrumental with UVR models. It all runs on your machine, and the engine installs itself the first time you split a song.
 - **Live mixer.** Each stem has mute, solo, volume and pan, plus level meters and a master fader.
 - **Cues.** While playing, press **Q** to mark the start of a section and **Q** again to loop it. Each cue keeps its own mix (for example, the chorus with drums muted). Exit it with **Esc**, the **Exit Cue** button, or by clicking elsewhere on the timeline.
 - **Sections.** Press **S** where a part of the song starts and **S** again where it ends. Playback never stops: whenever the playhead is inside a section, that section's mix plays (for example, drums muted in the bridge, bass down in the verse), and the song's own mix comes back after it. Change mutes and volumes while the section plays, or right-click it in the **Sections** lane to rename it and set its mix. The mix switches on the exact sample, and lyric video exports follow it too.
@@ -159,7 +159,7 @@ git push origin v0.1.0
 ## Credits
 
 - **Starter backgrounds:** stock footage from [Mixkit](https://mixkit.co) under the Mixkit Stock Video Free License. See [`assets/backgrounds/CREDITS.md`](assets/backgrounds/CREDITS.md).
-- **Separation:** [Demucs](https://github.com/adefossez/demucs) and [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (UVR models).
+- **Separation:** [Demucs](https://github.com/adefossez/demucs) and [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (UVR models). The 6 Stems HQ model is [BS-RoFormer Mega 53](https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.21) by MVSep / ZFTurbo (pinned release, SHA-256 checked).
 - **Lyrics alignment:** [wav2vec 2.0](https://arxiv.org/abs/2006.11477) `facebook/wav2vec2-base-960h` by Meta AI (Apache-2.0), as the int8 ONNX export [MixDirective/wav2vec2-base-960h-onnx](https://huggingface.co/MixDirective/wav2vec2-base-960h-onnx) (Apache-2.0; pinned revision, SHA-256 checked), run with [ONNX Runtime](https://onnxruntime.ai).
 - **YouTube downloads:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense).
 - **Slides:** [LibreOffice](https://www.libreoffice.org) for conversion (if installed), and [PDFium](https://pdfium.googlesource.com/pdfium/) builds from [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) via [pdfium-render](https://github.com/ajrcarey/pdfium-render).
